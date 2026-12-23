@@ -42,7 +42,7 @@ jobs:
           key: envs-${{ runner.os }}-${{ hashFiles('envs/create.sh') }}
       - name: Create environments
         if: steps.envs.outputs.cache-hit != 'true'
-        run: ./build.sh envs
+        run: bash build.sh envs
       - name: Save environments
         if: steps.envs.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -54,7 +54,7 @@ jobs:
           key: ${{ steps.envs.outputs.cache-primary-key }}
 
       - name: Sources
-        run: ./build.sh sources
+        run: bash build.sh sources
 
       # OpenJDK for wasm: the packaged JDK and the jmods the site's runtime image is made from
       - name: Restore JDK
@@ -67,7 +67,7 @@ jobs:
           key: jdk-${{ hashFiles('envs/create.sh', 'patches/jdk25u/**', 'jdk/build-jdk.sh', 'jdk/package-jdk.sh') }}
       - name: Build JDK
         if: steps.jdk.outputs.cache-hit != 'true'
-        run: ./build.sh jdk
+        run: bash build.sh jdk
       - name: Save JDK
         if: steps.jdk.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -78,7 +78,7 @@ jobs:
           key: ${{ steps.jdk.outputs.cache-primary-key }}
 
       - name: JavaFX
-        run: ./build.sh jfx
+        run: bash build.sh jfx
 
       - name: Restore Gradle cache
         id: gradle
@@ -90,7 +90,7 @@ jobs:
           key: gradle-${{ hashFiles('build.sh', 'patches/jabref/**') }}
           restore-keys: gradle-
       - name: JabRef
-        run: ./build.sh jabref
+        run: bash build.sh jabref
       - name: Save Gradle cache
         if: steps.gradle.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -101,7 +101,7 @@ jobs:
           key: ${{ steps.gradle.outputs.cache-primary-key }}
 
       - name: Site
-        run: ./build.sh app site
+        run: bash build.sh app site
 
       - name: Smoke test
         run: |

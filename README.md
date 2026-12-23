@@ -1,130 +1,88 @@
-# JabRef in the browser
+# jabref-web
 
-The JabRef desktop application, with its JavaFX interface, running in a web page.
-OpenJDK 25 and OpenJFX 27 are compiled to WebAssembly with Emscripten. JabRef's own jars
-run unchanged. Everything runs in the browser: there is no server part.
+JabRef's desktop GUI (JavaFX) in the browser. OpenJDK 25 and OpenJFX 27 are compiled to
+WebAssembly with Emscripten. JabRef's jars are used as its Gradle build produces them.
 
-## What works
+## Status
 
-The whole JabRef window: menus, toolbar, the entry table, the entry editor, search,
-groups, preferences and the other dialogs, keyboard shortcuts and the clipboard.
+Works: main window, entry table, entry editor, search, groups, preferences and other dialogs,
+keyboard input, clipboard.
 
-The page around it adds:
+Added by the page:
 
-- **Open from computer…** (or drag and drop) copies `.bib` files into the browser and opens them.
-- JabRef's Open and Save dialogs are replaced by a page dialog. It shows the browser's
-  files and can upload more.
-- After each save, a notice offers a download of the saved file.
-- **Files** lists the stored files. From there you can download, upload or delete them.
-- Libraries and settings stay in the browser (IndexedDB) between visits.
-- The page warns before closing if a library has unsaved changes.
+- "Open from computer…" and drag and drop copy `.bib` files into the browser and open them.
+- JabRef's open and save dialogs are replaced by an HTML dialog over the browser's files.
+- After a save, the saved file is offered as a download. "Files" lists the stored files.
+- Files and settings in the home directory are stored in IndexedDB.
+- Leaving the page with unsaved changes asks for confirmation.
 
-## Limits
+Not supported or known issues:
 
-- **No network from Java.** Web search, fetchers, DOI lookup, AI providers and update checks
-  do not work, because a page cannot open the sockets Java uses.
-- **No native programs.** The PostgreSQL search index, external PDF viewers and "push to
-  application" are not available. Web links open in a new browser tab.
-- **Slow.** The JVM is the Zero interpreter (no JIT compiler). On a fast desktop, JabRef starts
-  in 35–45 s after the download, and actions in the window take a fraction of a second to a
-  few seconds.
-- **Large download.** The first visit downloads about 165 MB: 45 MB of runtime and 120 MB of
-  JabRef. Later visits use the browser cache.
-- **Memory.** WebAssembly is 32-bit: the page reserves up to 2 GB, and the Java heap is capped
-  at 1.1 GB.
-- **Dialogs.** Dialog windows have no title bar and cannot be moved.
-- **Text.** Only the DejaVu fonts are included, and text shaping is simple. Latin, Greek and
-  Cyrillic text display correctly. Chinese, Japanese, Korean, Arabic and Indic text do not.
-- **Browsers.** Tested in Chromium only. The page needs `SharedArrayBuffer` (cross-origin
-  isolation), which current Firefox and Safari also have.
+- Network access from Java: web search, fetchers, DOI lookup, AI, update check.
+- Native programs: PostgreSQL search index, PDF viewers, push to applications. Only `http(s)`
+  and `mailto` links are opened.
+- Speed: the VM is the Zero interpreter. Startup takes 35–45 s after the download.
+- Download: about 165 MB (runtime 45 MB, JabRef 120 MB), cached by the browser.
+- Memory: 2 GB maximum (wasm32), Java heap 1.1 GB.
+- Dialog windows have no title bar and cannot be moved.
+- Fonts: DejaVu only, no complex text shaping. CJK, Arabic and Indic text do not display
+  correctly.
+- Tested in Chromium only. Requires `SharedArrayBuffer` (cross-origin isolation).
 
 ## Build
 
-You need Linux x86_64, git, curl, python3 and about 10 GB of disk space. Then run:
+Requirements: Linux x86_64, git, curl, python3, about 10 GB of disk space.
 
-    ./build.sh
+    bash build.sh                 # all stages
+    bash build.sh jfx app site    # selected stages
 
-This builds everything into `out/site`. The stages are `envs sources jdk jfx jabref app site`,
-and `./build.sh jfx app site` runs only those. The JDK stage is the long one. The other
-stages take a few minutes each. Conda environments come from conda-forge and
-emscripten-forge, and are created with micromamba (see `envs/create.sh`).
+Stages: `envs sources jdk jfx jabref app site`. Output: `out/site`. The `jdk` stage takes
+the longest.
 
-Pinned versions:
-
-| Component | Version |
-|---|---|
-| OpenJDK | `jdk-25.0.5.1-ga` (openjdk/jdk25u) |
-| OpenJFX | `27.0.1.1-ga` (openjdk/jfx27u) |
-| JabRef | `main@984c192` |
-| emscripten | 4.0.9 |
-| x11.wasm | 0.1.1 |
+Versions: OpenJDK `jdk-25.0.5.1-ga`, OpenJFX `27.0.1.1-ga`, JabRef `984c192`,
+Emscripten 4.0.9, x11.wasm 0.1.1. Toolchain and libraries come from conda-forge and
+emscripten-forge (`envs/create.sh`).
 
 ## Run
 
-    python3 tools/serve.py out/site 8000      # then open http://localhost:8000/
+    python3 tools/serve.py out/site 8000
 
-Java threads are Web Workers sharing memory, so the page must be cross-origin isolated.
-`serve.py` sends the COOP/COEP headers that this requires. On static hosts that cannot set
-headers, such as GitHub Pages, `coi-serviceworker.js` adds them: the page reloads itself
-once on the first visit. All site files are smaller than 50 MB, so any static host works.
-
-## Deploy with GitHub Actions
-
-`.github/workflows/build.yml` runs on every push to `main` (or `master`) and can also be
-started by hand. Each run does the following:
-
-1. Builds the site with `build.sh`.
-2. Runs the smoke test.
-3. Force-pushes the site as a single commit to the `gh-pages` branch, creating the branch on
-   the first run.
-
-To publish the site, open the repository's **Settings → Pages** and select "Deploy from a
-branch: gh-pages". The JDK build is the slow part. It is cached, so later runs are much
-shorter. The test screenshots are kept as an artifact of each run.
+The page must be cross-origin isolated. `serve.py` sets the COOP/COEP headers. On hosts
+that cannot set headers, `coi-serviceworker.js` adds them (one reload on the first visit).
+No file is larger than 50 MB.
 
 ## Test
 
     pip install playwright && playwright install chromium
     python3 test/jabref/smoke.py http://localhost:8000/
 
-The test does the following in headless Chromium:
+The test opens a library, edits a field, saves, downloads the file, saves a copy through the
+page dialog, reloads, and checks that the files were kept.
 
-1. Opens a library and edits a field.
-2. Saves and downloads the result.
-3. Saves a copy through the page dialog.
-4. Reloads and checks that the files were kept.
+## CI
+
+`.github/workflows/build.yml` builds the site, runs the test and force-pushes `out/site` to
+the `gh-pages` branch as one commit. Set the Pages source to the `gh-pages` branch. The
+environments, the JDK build and the Gradle cache are cached between runs.
 
 ## Layout
 
-| Path | Contents |
-|---|---|
-| `build.sh` | All build stages |
-| `envs/` | Conda environments (`create.sh`) and `activate.sh` for manual builds |
-| `patches/jdk25u` | Emscripten port of OpenJDK 25 (based on emscripten-forge's openjdk21 recipe) |
-| `patches/jfx27u` | Monocle "Wasm" platform for JavaFX |
-| `patches/jabref` | Lets JabRef build with any JDK 25 |
-| `jdk/` | JDK build, packaging and link scripts |
-| `jfx/` | JavaFX build script and font configuration |
-| `jabref/` | Prepares JabRef's jars for the browser |
-| `launcher/` | `WebLauncher`: starts JabRef and connects it to the page |
-| `web/` | The page (`index.html`, `page.js`, `jabref-web.js`, `jfxwasm.js`) and `build-site.sh` |
-| `test/jabref/` | Smoke test |
-| `.github/workflows/` | Build, test and deploy to `gh-pages` |
+    build.sh           build stages
+    envs/              conda environments (create.sh), activate.sh
+    patches/jdk25u/    OpenJDK Emscripten port, based on emscripten-forge's openjdk21 recipe
+    patches/jfx27u/    Monocle "Wasm" platform
+    patches/jabref/    build with any JDK 25
+    jdk/               JDK build, packaging and link
+    jfx/               JavaFX natives and Monocle
+    jabref/            prepares JabRef's jars
+    launcher/          WebLauncher
+    web/               page and build-site.sh
+    test/jabref/       smoke test
 
-[docs/how-it-works.md](docs/how-it-works.md) explains the parts and how they fit together.
+Details: [docs/how-it-works.md](docs/how-it-works.md).
 
 ## License
 
-The scripts, the page and the patches are under the GPL version 2 with the Classpath
-Exception, like OpenJDK (see `LICENSE`).
-
-The built site also contains:
-
-| Component | License |
-|---|---|
-| JabRef | MIT |
-| OpenJDK, OpenJFX | GPLv2 with the Classpath Exception |
-| x11.wasm | MIT/X11 |
-| DejaVu fonts | Bitstream Vera license |
-| coi-serviceworker | MIT |
-| JabRef's dependencies | Their own licenses; see JabRef's `LICENSE` and `jabgui/build/install` |
+GPL-2.0 with the Classpath Exception (`LICENSE`). The built site also contains JabRef (MIT),
+OpenJDK and OpenJFX (GPL-2.0 with the Classpath Exception), x11.wasm (MIT/X11), the DejaVu
+fonts, coi-serviceworker (MIT), and JabRef's dependencies under their own licenses.

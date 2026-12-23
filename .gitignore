@@ -1,0 +1,10 @@
+/upstream/
+/dl/
+/out/
+/envs/tools/
+/envs/build/
+/envs/host/
+/envs/bin/
+/envs/.mamba/
+/smoke/
+__pycache__/

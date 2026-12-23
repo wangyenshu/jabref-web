@@ -1,0 +1,349 @@
+From 0c800cc2f4e5cc4bd39439419ad5529974282dc2 Mon Sep 17 00:00:00 2001
+From: jabref-web <jabref-web@localhost>
+Date: Wed, 23 Dec 2026 17:00:41 +0000
+Subject: [PATCH 2/5] emscripten port for jdk25: build fixes (attach listener,
+ os API, lookup_function)
+
+---
+ .../emscripten/attachListener_emscripten.cpp  |  10 --
+ src/hotspot/os/emscripten/os_emscripten.cpp   | 137 +++++++-----------
+ src/hotspot/os/posix/attachListener_posix.cpp |   2 +-
+ src/hotspot/os/posix/os_posix.cpp             |   7 +-
+ 4 files changed, 56 insertions(+), 100 deletions(-)
+
+diff --git a/src/hotspot/os/emscripten/attachListener_emscripten.cpp b/src/hotspot/os/emscripten/attachListener_emscripten.cpp
+index afbcac542d..277131917c 100644
+--- a/src/hotspot/os/emscripten/attachListener_emscripten.cpp
++++ b/src/hotspot/os/emscripten/attachListener_emscripten.cpp
+@@ -22,7 +22,6 @@
+  *
+  */
+ 
+-#include "precompiled.hpp"
+ #include "logging/log.hpp"
+ #include "runtime/os.inline.hpp"
+ #include "services/attachListener.hpp"
+@@ -70,15 +69,6 @@ void AttachListener::pd_data_dump() {
+   // to go anyway.
+ }
+ 
+-AttachOperationFunctionInfo* AttachListener::pd_find_operation(const char* n) {
+-  return nullptr;
+-}
+-
+-jint AttachListener::pd_set_flag(AttachOperation* op, outputStream* out) {
+-  out->print_cr("Setting flag not supported in Emscripten");
+-  return JNI_ERR;
+-}
+-
+ void AttachListener::pd_detachall() {
+   // Nothing can be attached in the first place.
+ }
+diff --git a/src/hotspot/os/emscripten/os_emscripten.cpp b/src/hotspot/os/emscripten/os_emscripten.cpp
+index b904251ea8..4e1c1852b3 100644
+--- a/src/hotspot/os/emscripten/os_emscripten.cpp
++++ b/src/hotspot/os/emscripten/os_emscripten.cpp
+@@ -24,7 +24,7 @@
+ 
+ // no precompiled headers
+ #include "classfile/vmSymbols.hpp"
+-#include "code/icBuffer.hpp"
++
+ #include "code/vtableStubs.hpp"
+ #include "compiler/compileBroker.hpp"
+ #include "interpreter/interpreter.hpp"
+@@ -53,14 +53,14 @@
+ #include "runtime/perfMemory.hpp"
+ #include "runtime/semaphore.hpp"
+ #include "runtime/sharedRuntime.hpp"
+-#include "runtime/statSampler.hpp"
++
+ #include "runtime/stubRoutines.hpp"
+-#include "runtime/threadCritical.hpp"
++
+ #include "runtime/threads.hpp"
+ #include "runtime/timer.hpp"
+ #include "runtime/vm_version.hpp"
+ #include "services/attachListener.hpp"
+-#include "services/memTracker.hpp"
++#include "nmt/memTracker.hpp"
+ #include "services/runtimeService.hpp"
+ #include "signals_posix.hpp"
+ #include "utilities/align.hpp"
+@@ -135,18 +135,41 @@ julong os::Emscripten::available_memory() {
+   return (julong)(heap_max - heap_size);
+ }
+ 
+-julong os::available_memory() {
+-  return Emscripten::available_memory();
++bool os::available_memory(physical_memory_size_type& value) {
++  value = Emscripten::available_memory();
++  return true;
+ }
+ 
+-julong os::free_memory() {
+-  return Emscripten::available_memory();
++bool os::free_memory(physical_memory_size_type& value) {
++  value = Emscripten::available_memory();
++  return true;
+ }
+ 
+-julong os::physical_memory() {
++physical_memory_size_type os::physical_memory() {
+   return Emscripten::physical_memory();
+ }
+ 
++// There is no swap in a wasm module.
++bool os::total_swap_space(physical_memory_size_type& value) {
++  return false;
++}
++
++bool os::free_swap_space(physical_memory_size_type& value) {
++  return false;
++}
++
++size_t os::rss() {
++  // The whole linear memory is resident.
++  return emscripten_get_heap_size();
++}
++
++size_t os::vm_min_address() {
++  // Low linear memory holds the module's static data; nothing is ever
++  // mapped below this by the VM.
++  assert(is_aligned(_vm_min_address_default, os::vm_allocation_granularity()), "Sanity");
++  return _vm_min_address_default;
++}
++
+ void os::Emscripten::print_uptime_info(outputStream* st) {
+   // There is no machine to have been up; emscripten_get_now() is a
+   // monotonic millisecond clock started when the module was instantiated,
+@@ -271,7 +294,7 @@ static void *thread_native_entry(Thread *thread) {
+ 
+   osthread->set_thread_id(os::Emscripten::gettid());
+ 
+-  log_info(os, thread)("Thread is alive (tid: " UINTX_FORMAT ", pthread id: " UINTX_FORMAT ").",
++  log_info(os, thread)("Thread is alive (tid: %zu, pthread id: %zu).",
+     os::current_thread_id(), (uintx) pthread_self());
+ 
+   // initialize signal mask for this thread
+@@ -294,7 +317,7 @@ static void *thread_native_entry(Thread *thread) {
+     }
+   }
+ 
+-  log_info(os, thread)("Thread finished (tid: " UINTX_FORMAT ", pthread id: " UINTX_FORMAT ").",
++  log_info(os, thread)("Thread finished (tid: %zu, pthread id: %zu).",
+     os::current_thread_id(), (uintx) pthread_self());
+ 
+   // call one more level start routine
+@@ -318,7 +341,6 @@ bool os::create_thread(Thread* thread, ThreadType thr_type,
+   }
+ 
+   // set the correct thread state
+-  osthread->set_thread_type(thr_type);
+ 
+   // Initial state is ALLOCATED but not INITIALIZED
+   osthread->set_state(ALLOCATED);
+@@ -346,7 +368,7 @@ bool os::create_thread(Thread* thread, ThreadType thr_type,
+ 
+     char buf[64];
+     if (ret == 0) {
+-      log_info(os, thread)("Thread \"%s\" started (pthread id: " UINTX_FORMAT ", attributes: %s). ",
++      log_info(os, thread)("Thread \"%s\" started (pthread id: %zu, attributes: %s). ",
+                            thread->name(), (uintx) tid, os::Posix::describe_pthread_attr(buf, sizeof(buf), &attr));
+     } else {
+       log_warning(os, thread)("Failed to start thread \"%s\" - pthread_create failed (%s) for attributes: %s.",
+@@ -420,7 +442,7 @@ bool os::create_attached_thread(JavaThread* thread) {
+ 
+   thread->set_osthread(osthread);
+ 
+-  log_info(os, thread)("Thread attached (tid: " UINTX_FORMAT ", pthread id: " UINTX_FORMAT ").",
++  log_info(os, thread)("Thread attached (tid: %zu, pthread id: %zu).",
+                        os::current_thread_id(), (uintx) pthread_self());
+ 
+   // initialize signal mask for this thread
+@@ -566,6 +588,12 @@ void* os::dll_lookup(void* handle, const char* name) {
+   return os::Emscripten::dll_lookup_static(name);
+ }
+ 
++void* os::lookup_function(const char* name) {
++  // A statically linked VM (is_vm_statically_linked()) looks library entry
++  // points up here instead of through dll_load/dll_lookup.
++  return os::Emscripten::dll_lookup_static(name);
++}
++
+ void* os::get_default_process_handle() {
+   // dlopen(nullptr) is a stub that returns nullptr unless the module was built
+   // with dynamic linking, and callers treat nullptr as failure. There is only
+@@ -640,9 +668,10 @@ void os::print_memory_info(outputStream* st) {
+   st->print(" %dk page", os::vm_page_size() >> 10);
+ 
+   st->print(", physical " UINT64_FORMAT "k",
+-            os::physical_memory() >> 10);
+-  st->print("(" UINT64_FORMAT "k free)",
+-            os::available_memory() >> 10);
++            (uint64_t)(os::physical_memory() >> 10));
++  physical_memory_size_type avail = 0;
++  (void) os::available_memory(avail);
++  st->print("(" UINT64_FORMAT "k free)", (uint64_t)(avail >> 10));
+   st->cr();
+   st->print_cr("CPU: WebAssembly");
+ }
+@@ -686,7 +715,7 @@ void os::jvm_path(char *buf, jint buflen) {
+ 
+ static void warn_fail_commit_memory(char* addr, size_t size, bool exec,
+                                     int err) {
+-  warning("INFO: os::commit_memory(" INTPTR_FORMAT ", " SIZE_FORMAT
++  warning("INFO: os::commit_memory(" INTPTR_FORMAT ", %zu"
+           ", %d) failed; error='%s' (errno=%d)", (intptr_t)addr, size, exec,
+            os::errno_name(err), err);
+ }
+@@ -734,7 +763,7 @@ void os::pd_commit_memory_or_exit(char* addr, size_t size,
+ void os::pd_realign_memory(char *addr, size_t bytes, size_t alignment_hint) {
+ }
+ 
+-void os::pd_free_memory(char *addr, size_t bytes, size_t alignment_hint) {
++void os::pd_disclaim_memory(char *addr, size_t bytes) {
+   ::madvise(addr, bytes, MADV_DONTNEED);
+ }
+ 
+@@ -758,7 +787,7 @@ int os::numa_get_group_id() {
+   return 0;
+ }
+ 
+-size_t os::numa_get_leaf_groups(int *ids, size_t size) {
++size_t os::numa_get_leaf_groups(uint *ids, size_t size) {
+   if (size > 0) {
+     ids[0] = 0;
+     return 1;
+@@ -774,9 +803,6 @@ bool os::numa_get_group_ids_for_range(const void** addresses, int* lgrp_ids, siz
+   return false;
+ }
+ 
+-char *os::scan_pages(char *start, char* end, page_info* page_expected, page_info* page_found) {
+-  return end;
+-}
+ 
+ bool os::pd_uncommit_memory(char* addr, size_t size, bool exec) {
+   // The counterpart of pd_commit_memory: the range stays mapped for the life
+@@ -876,9 +902,6 @@ bool os::can_commit_large_page_memory() {
+   return false;
+ }
+ 
+-bool os::can_execute_large_page_memory() {
+-  return false;
+-}
+ 
+ char* os::pd_attempt_map_memory_to_file_at(char* requested_addr, size_t bytes, int file_desc) {
+   assert(file_desc >= 0, "file_desc is not valid");
+@@ -1147,68 +1170,6 @@ int os::open(const char *path, int oflag, int mode) {
+   return fd;
+ }
+ 
+-// create binary file, rewriting existing file if required
+-int os::create_binary_file(const char* path, bool rewrite_existing) {
+-  int oflags = O_WRONLY | O_CREAT;
+-  oflags |= rewrite_existing ? O_TRUNC : O_EXCL;
+-  return ::open(path, oflags, S_IRUSR | S_IWUSR);
+-}
+-
+-// return current position of file pointer
+-jlong os::current_file_offset(int fd) {
+-  return (jlong)::lseek(fd, (off_t)0, SEEK_CUR);
+-}
+-
+-// move file pointer to the specified offset
+-jlong os::seek_to_file_offset(int fd, jlong offset) {
+-  return (jlong)::lseek(fd, (off_t)offset, SEEK_SET);
+-}
+-
+-// Map a block of memory.
+-char* os::pd_map_memory(int fd, const char* file_name, size_t file_offset,
+-                        char *addr, size_t bytes, bool read_only,
+-                        bool allow_exec) {
+-  int prot;
+-  int flags;
+-
+-  if (read_only) {
+-    prot = PROT_READ;
+-    flags = MAP_SHARED;
+-  } else {
+-    prot = PROT_READ | PROT_WRITE;
+-    flags = MAP_PRIVATE;
+-  }
+-
+-  if (allow_exec) {
+-    prot |= PROT_EXEC;
+-  }
+-
+-  if (addr != nullptr) {
+-    flags |= MAP_FIXED;
+-  }
+-
+-  char* mapped_address = (char*)mmap(addr, (size_t)bytes, prot, flags,
+-                                     fd, file_offset);
+-  if (mapped_address == MAP_FAILED) {
+-    return nullptr;
+-  }
+-  return mapped_address;
+-}
+-
+-// Remap a block of memory.
+-char* os::pd_remap_memory(int fd, const char* file_name, size_t file_offset,
+-                          char *addr, size_t bytes, bool read_only,
+-                          bool allow_exec) {
+-  // same as map_memory() on this OS
+-  return os::map_memory(fd, file_name, file_offset, addr, bytes, read_only,
+-                        allow_exec);
+-}
+-
+-// Unmap a block of memory.
+-bool os::pd_unmap_memory(char* addr, size_t bytes) {
+-  return munmap(addr, bytes) == 0;
+-}
+-
+ // current_thread_cpu_time(bool) and thread_cpu_time(Thread*, bool)
+ // are used by JVM M&M and JVMTI to get user+sys or user CPU time
+ // of a thread.
+diff --git a/src/hotspot/os/posix/attachListener_posix.cpp b/src/hotspot/os/posix/attachListener_posix.cpp
+index a4bc49c6bf..5aeb007d66 100644
+--- a/src/hotspot/os/posix/attachListener_posix.cpp
++++ b/src/hotspot/os/posix/attachListener_posix.cpp
+@@ -38,7 +38,7 @@
+ #include <sys/un.h>
+ #include <sys/stat.h>
+ 
+-#if INCLUDE_SERVICES
++#if INCLUDE_SERVICES && !defined(EMSCRIPTEN)
+ #ifndef AIX
+ 
+ #ifndef UNIX_PATH_MAX
+diff --git a/src/hotspot/os/posix/os_posix.cpp b/src/hotspot/os/posix/os_posix.cpp
+index c213ef079d..d7380b4fa7 100644
+--- a/src/hotspot/os/posix/os_posix.cpp
++++ b/src/hotspot/os/posix/os_posix.cpp
+@@ -167,7 +167,8 @@ void os::check_core_dump_prerequisites(char* buffer, size_t bufferSize, bool che
+ 
+ bool os::committed_in_range(address start, size_t size, address& committed_start, size_t& committed_size) {
+ 
+-#ifdef _AIX
++#if defined(_AIX) || defined(EMSCRIPTEN)
++  // Emscripten: wasm linear memory has no notion of uncommitted pages.
+   committed_start = start;
+   committed_size = size;
+   return true;
+@@ -884,11 +885,15 @@ void os::dll_unload(void *lib) {
+   LINUX_ONLY(os::free(l_pathdup));
+ }
+ 
++#ifndef __EMSCRIPTEN__
++// Emscripten has no dynamic loader; os_emscripten.cpp answers this from the
++// static symbol table.
+ void* os::lookup_function(const char* name) {
+   // This returns the global symbol in the main executable and its dependencies,
+   // as well as shared objects dynamically loaded with RTLD_GLOBAL flag.
+   return dlsym(RTLD_DEFAULT, name);
+ }
++#endif
+ 
+ int64_t os::ftell(FILE* file) {
+   return ::ftell(file);

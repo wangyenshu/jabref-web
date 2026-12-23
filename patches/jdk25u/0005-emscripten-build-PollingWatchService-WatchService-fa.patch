@@ -1,0 +1,23 @@
+From ab5eaf25831f2258601ace8ebb6763ee4473c163 Mon Sep 17 00:00:00 2001
+From: jabref-web <jabref-web@localhost>
+Date: Wed, 23 Dec 2026 19:08:21 +0000
+Subject: [PATCH 5/5] emscripten: build PollingWatchService (WatchService
+ fallback without inotify)
+
+---
+ make/modules/java.base/Java.gmk | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/make/modules/java.base/Java.gmk b/make/modules/java.base/Java.gmk
+index fc09137745..828498e323 100644
+--- a/make/modules/java.base/Java.gmk
++++ b/make/modules/java.base/Java.gmk
+@@ -45,7 +45,7 @@ EXCLUDE_FILES += \
+ # data files and shouldn't go in the product
+ EXCLUDE_FILES += sun/text/resources/BreakIteratorRules.java
+ 
+-ifeq ($(call isTargetOs, macosx aix), false)
++ifeq ($(call isTargetOs, macosx aix emscripten), false)
+   EXCLUDE_FILES += sun/nio/fs/PollingWatchService.java
+ endif
+ 

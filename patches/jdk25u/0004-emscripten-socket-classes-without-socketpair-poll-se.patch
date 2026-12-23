@@ -1,0 +1,62 @@
+From 2bde0db520195cd9de036236935ceb5496d15bd8 Mon Sep 17 00:00:00 2001
+From: jabref-web <jabref-web@localhost>
+Date: Wed, 23 Dec 2026 18:02:53 +0000
+Subject: [PATCH 4/5] emscripten: socket classes without socketpair, poll
+ selector without epoll
+
+---
+ .../classes/sun/nio/ch/DefaultSelectorProvider.java | 13 ++++++++++++-
+ .../unix/native/libnio/ch/UnixDispatcher.c          |  9 +++++++++
+ 2 files changed, 21 insertions(+), 1 deletion(-)
+
+diff --git a/src/java.base/linux/classes/sun/nio/ch/DefaultSelectorProvider.java b/src/java.base/linux/classes/sun/nio/ch/DefaultSelectorProvider.java
+index 36e517f093..8be69210da 100644
+--- a/src/java.base/linux/classes/sun/nio/ch/DefaultSelectorProvider.java
++++ b/src/java.base/linux/classes/sun/nio/ch/DefaultSelectorProvider.java
+@@ -30,7 +30,18 @@
+  */
+ 
+ public class DefaultSelectorProvider {
+-    private static final SelectorProviderImpl INSTANCE = new EPollSelectorProvider();
++    private static final SelectorProviderImpl INSTANCE = create();
++
++    // WebAssembly (Emscripten) has no epoll: use poll(2) there.
++    private static SelectorProviderImpl create() {
++        try {
++            int epfd = EPoll.create();
++            FileDispatcherImpl.closeIntFD(epfd);
++            return new EPollSelectorProvider();
++        } catch (java.io.IOException | LinkageError e) {
++            return new PollSelectorProvider();
++        }
++    }
+ 
+     /**
+      * Prevent instantiation.
+diff --git a/src/java.base/unix/native/libnio/ch/UnixDispatcher.c b/src/java.base/unix/native/libnio/ch/UnixDispatcher.c
+index 4e9d7563c2..edc8922546 100644
+--- a/src/java.base/unix/native/libnio/ch/UnixDispatcher.c
++++ b/src/java.base/unix/native/libnio/ch/UnixDispatcher.c
+@@ -27,6 +27,7 @@
+ #include "nio_util.h"
+ 
+ #include "sun_nio_ch_UnixDispatcher.h"
++#include <fcntl.h>
+ 
+ static int preCloseFD = -1;     /* File descriptor to which we dup other fd's
+                                    before closing them for real */
+@@ -44,6 +45,14 @@ Java_sun_nio_ch_UnixDispatcher_init(JNIEnv *env, jclass clazz)
+ {
+     int sp[2];
+     if (socketpair(PF_UNIX, SOCK_STREAM, 0, sp) < 0) {
++#ifdef __EMSCRIPTEN__
++        /* No socketpair() in Emscripten. preClose only needs a descriptor that
++           makes further I/O on the closed one end at once: /dev/null does. */
++        preCloseFD = open("/dev/null", O_RDWR);
++        if (preCloseFD >= 0) {
++            return;
++        }
++#endif
+         JNU_ThrowIOExceptionWithLastError(env, "socketpair failed");
+         return;
+     }

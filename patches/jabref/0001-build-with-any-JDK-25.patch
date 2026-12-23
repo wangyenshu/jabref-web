@@ -1,0 +1,13 @@
+diff --git a/build-logic/src/main/kotlin/org.jabref.gradle.feature.compile.gradle.kts b/build-logic/src/main/kotlin/org.jabref.gradle.feature.compile.gradle.kts
+index f499666..18ad492 100644
+--- a/build-logic/src/main/kotlin/org.jabref.gradle.feature.compile.gradle.kts
++++ b/build-logic/src/main/kotlin/org.jabref.gradle.feature.compile.gradle.kts
+@@ -40,7 +40,7 @@ java {
+         //       Standard 25 of the same vendor installed, as the toolchain query cannot distinguish the two).
+         // Default depends on -PuseLibericaJdkFull (BELLSOFT) vs not (AMAZON); override with -Pjdk=<name>,
+         // e.g. -Pjdk=openj9 for Eclipse OpenJ9 (IBM Semeru). See org.jabref.gradle.Toolchains.
+-        vendor = jdkVendor
++        // vendor = jdkVendor   (jabref-web: any JDK 25)
+     }
+ }
+ 

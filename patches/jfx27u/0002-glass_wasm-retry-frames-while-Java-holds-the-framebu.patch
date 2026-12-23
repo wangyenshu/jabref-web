@@ -1,0 +1,26 @@
+From d33f51dbce94e9e797927efc055d7b18586c167d Mon Sep 17 00:00:00 2001
+From: jabref-web <jabref-web@localhost>
+Date: Wed, 23 Dec 2026 18:24:03 +0000
+Subject: [PATCH 2/4] glass_wasm: retry frames while Java holds the framebuffer
+
+---
+ .../javafx.graphics/src/main/native-glass/wasm/glass_wasm.c   | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/modules/javafx.graphics/src/main/native-glass/wasm/glass_wasm.c b/modules/javafx.graphics/src/main/native-glass/wasm/glass_wasm.c
+index 6db0e530..84afbe67 100644
+--- a/modules/javafx.graphics/src/main/native-glass/wasm/glass_wasm.c
++++ b/modules/javafx.graphics/src/main/native-glass/wasm/glass_wasm.c
+@@ -272,9 +272,11 @@ JNIEXPORT void JNICALL Java_com_sun_glass_ui_monocle_WasmSystem_present(JNIEnv *
+  * Called by the page on the browser thread. If a frame is ready and the framebuffer is
+  * not being written, locks it and writes {address, width, height, x0, y0, x1, y1} to out,
+  * returning 1; the page copies the rectangle and calls jfxwasm_release_frame().
++ * Returns -1 while Java holds the framebuffer (the page tries again on its next
++ * animation frame), 0 when there is nothing new.
+  */
+ EMSCRIPTEN_KEEPALIVE int jfxwasm_take_frame(int32_t *out) {
+-    if (pthread_mutex_trylock(&fb_lock) != 0) return 0;
++    if (pthread_mutex_trylock(&fb_lock) != 0) return -1;
+     if (rgba == NULL || px1 <= px0 || py1 <= py0) {
+         frame_posted = 0;
+         pthread_mutex_unlock(&fb_lock);

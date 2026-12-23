@@ -1,0 +1,90 @@
+From c28760114813aa3f0175f762f97f5be06a2dc96e Mon Sep 17 00:00:00 2001
+From: jabref-web <jabref-web@localhost>
+Date: Wed, 23 Dec 2026 19:08:31 +0000
+Subject: [PATCH 3/4] glass_wasm: frame and event counters for debugging
+ (jfxwasm_stats)
+
+---
+ .../src/main/native-glass/wasm/glass_wasm.c   | 20 +++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/modules/javafx.graphics/src/main/native-glass/wasm/glass_wasm.c b/modules/javafx.graphics/src/main/native-glass/wasm/glass_wasm.c
+index 84afbe67..292070cb 100644
+--- a/modules/javafx.graphics/src/main/native-glass/wasm/glass_wasm.c
++++ b/modules/javafx.graphics/src/main/native-glass/wasm/glass_wasm.c
+@@ -122,6 +122,18 @@ static int dx0, dy0, dx1, dy1;      /* rectangle composed in this frame */
+ static int px0, py0, px1, py1;      /* rectangle converted, not yet taken by the page */
+ static volatile int frame_posted;
+ 
++/* counters for debugging: compose, present, posted, taken, pushed, delivered;
++ * jfxwasm_stats adds frame_posted and the queue length */
++static volatile int32_t stats[8];
++static int q_len_snapshot(void);
++
++/* Writes the counters to out[0..7] (see stats). */
++EMSCRIPTEN_KEEPALIVE void jfxwasm_stats(int32_t *out) {
++    for (int i = 0; i < 8; i++) out[i] = stats[i];
++    out[6] = frame_posted;
++    out[7] = q_len_snapshot();
++}
++
+ static void union_rect(int *x0, int *y0, int *x1, int *y1, int ax0, int ay0, int ax1, int ay1) {
+     if (*x1 <= *x0 || *y1 <= *y0) { *x0 = ax0; *y0 = ay0; *x1 = ax1; *y1 = ay1; return; }
+     if (ax0 < *x0) *x0 = ax0;
+@@ -173,6 +185,7 @@ static inline uint32_t blend32(uint32_t src, uint32_t dst, int alphaMul) {
+ 
+ static void compose(const uint32_t *src, int pX, int pY, int pW, int pH, float alpha) {
+     int stride = pW;
++    stats[0]++;
+     int start = 0;
+     pthread_mutex_lock(&fb_lock);
+     if (fb == NULL) { pthread_mutex_unlock(&fb_lock); return; }
+@@ -242,6 +255,7 @@ JNIEXPORT void JNICALL Java_com_sun_glass_ui_monocle_WasmSystem_composeDirect(JN
+ 
+ JNIEXPORT void JNICALL Java_com_sun_glass_ui_monocle_WasmSystem_present(JNIEnv *env, jclass cls) {
+     int post = 0;
++    stats[1]++;
+     pthread_mutex_lock(&fb_lock);
+     if (received && dx1 > dx0 && dy1 > dy0) {
+         for (int y = dy0; y < dy1; y++) {
+@@ -264,6 +278,7 @@ JNIEXPORT void JNICALL Java_com_sun_glass_ui_monocle_WasmSystem_present(JNIEnv *
+     dx0 = dy0 = dx1 = dy1 = 0;
+     pthread_mutex_unlock(&fb_lock);
+     if (post) {
++        stats[2]++;
+         MAIN_THREAD_ASYNC_EM_ASM({ Module['jfxwasm']['requestFrame'](); });
+     }
+ }
+@@ -282,6 +297,7 @@ EMSCRIPTEN_KEEPALIVE int jfxwasm_take_frame(int32_t *out) {
+         pthread_mutex_unlock(&fb_lock);
+         return 0;
+     }
++    stats[3]++;
+     out[0] = (int32_t)(uintptr_t)rgba;
+     out[1] = fb_w;
+     out[2] = fb_h;
+@@ -312,6 +328,8 @@ static int q_head, q_len;
+ static char *call_args[QUEUE_CAP];
+ static int ca_head, ca_len;
+ 
++static int q_len_snapshot(void) { return q_len; }
++
+ static void push_locked(const int32_t ev[EVENT_SIZE]) {
+     if (q_len > 0 && ev[0] == EV_MOUSE_MOVE) {
+         int last = (q_head + q_len - 1) % QUEUE_CAP;
+@@ -328,6 +346,7 @@ static void push_locked(const int32_t ev[EVENT_SIZE]) {
+ 
+ EMSCRIPTEN_KEEPALIVE void jfxwasm_push_event(int type, int a, int b, int c, int d, int e) {
+     int32_t ev[EVENT_SIZE] = { type, a, b, c, d, e };
++    stats[4]++;
+     pthread_mutex_lock(&q_lock);
+     push_locked(ev);
+     pthread_mutex_unlock(&q_lock);
+@@ -352,6 +371,7 @@ JNIEXPORT void JNICALL Java_com_sun_glass_ui_monocle_WasmSystem_waitEvent(JNIEnv
+     memcpy(ev, queue[q_head], sizeof ev);
+     q_head = (q_head + 1) % QUEUE_CAP;
+     q_len--;
++    stats[5]++;
+     pthread_mutex_unlock(&q_lock);
+     (*env)->SetIntArrayRegion(env, out, 0, EVENT_SIZE, (jint *)ev);
+ }

@@ -1,0 +1,1303 @@
+From 3f5425114102637d7874b96a52c2d90c6ffd0c60 Mon Sep 17 00:00:00 2001
+From: jabref-web <jabref-web@localhost>
+Date: Wed, 23 Dec 2026 17:34:57 +0000
+Subject: [PATCH 1/4] Monocle Wasm platform: canvas screen, page input, file
+ chooser, clipboard, cursors
+
+---
+ .../glass/ui/monocle/MonocleApplication.java  |  11 +
+ .../sun/glass/ui/monocle/MonocleCursor.java   |   4 +
+ .../ui/monocle/MonocleSystemClipboard.java    |   6 +
+ .../sun/glass/ui/monocle/MonocleWindow.java   |   3 +
+ .../ui/monocle/WasmInputDeviceRegistry.java   | 271 +++++++++++
+ .../com/sun/glass/ui/monocle/WasmPage.java    | 128 +++++
+ .../sun/glass/ui/monocle/WasmPlatform.java    | 105 +++++
+ .../glass/ui/monocle/WasmPlatformFactory.java |  34 ++
+ .../com/sun/glass/ui/monocle/WasmScreen.java  |  75 +++
+ .../com/sun/glass/ui/monocle/WasmSystem.java  |  70 +++
+ .../src/main/native-font/fontpath_linux.c     |   2 +-
+ .../src/main/native-font/freetype.c           |   2 +-
+ .../src/main/native-glass/wasm/glass_wasm.c   | 442 ++++++++++++++++++
+ 13 files changed, 1151 insertions(+), 2 deletions(-)
+ create mode 100644 modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/WasmInputDeviceRegistry.java
+ create mode 100644 modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/WasmPage.java
+ create mode 100644 modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/WasmPlatform.java
+ create mode 100644 modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/WasmPlatformFactory.java
+ create mode 100644 modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/WasmScreen.java
+ create mode 100644 modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/WasmSystem.java
+ create mode 100644 modules/javafx.graphics/src/main/native-glass/wasm/glass_wasm.c
+
+diff --git a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/MonocleApplication.java b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/MonocleApplication.java
+index e148d17b..3ec39f50 100644
+--- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/MonocleApplication.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/MonocleApplication.java
+@@ -265,6 +265,10 @@ public final class MonocleApplication extends Application {
+             int type, boolean multipleMode,
+             ExtensionFilter[] extensionFilters,
+             int defaultFilterIndex) {
++        if (WasmPlatform.isActive()) {
++            return WasmPage.showFileChooser(folder, filename, title, type, multipleMode,
++                                            extensionFilters, defaultFilterIndex);
++        }
+         throw new UnsupportedOperationException();
+     }
+ 
+@@ -272,12 +276,19 @@ public final class MonocleApplication extends Application {
+     protected File staticCommonDialogs_showFolderChooser(Window owner,
+                                                          String folder,
+                                                          String title) {
++        if (WasmPlatform.isActive()) {
++            return WasmPage.showFolderChooser(folder, title);
++        }
+         Thread.dumpStack();
+         throw new UnsupportedOperationException();
+     }
+ 
+     @Override
+     protected void _showDocument(String uri) {
++        if (WasmPlatform.isActive()) {
++            WasmPage.post("showDocument", uri);
++            return;
++        }
+         throw new UnsupportedOperationException("Not supported yet.");
+     }
+ 
+diff --git a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/MonocleCursor.java b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/MonocleCursor.java
+index ced0361f..afef48f8 100644
+--- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/MonocleCursor.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/MonocleCursor.java
+@@ -50,6 +50,10 @@ final class MonocleCursor extends Cursor {
+ 
+     void applyCursor() {
+         int type = getType();
++        if (WasmPlatform.isActive()) {
++            WasmPage.post("cursor", WasmPlatform.cssCursor(type));
++            return;
++        }
+         if (type == CURSOR_NONE) {
+             // CURSOR_NONE is mapped to setVisible(false) and will be registered
+             // in MonocleApplication as a preference to not show the cursor.
+diff --git a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/MonocleSystemClipboard.java b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/MonocleSystemClipboard.java
+index d8a50ab6..466632ca 100644
+--- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/MonocleSystemClipboard.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/MonocleSystemClipboard.java
+@@ -47,6 +47,12 @@ final class MonocleSystemClipboard extends SystemClipboard {
+     @Override
+     protected void pushToSystem(HashMap<String, Object> cacheData,
+                                 int supportedActions) {
++        if (WasmPlatform.isActive() && !WasmPlatform.settingClipboardFromPage) {
++            Object text = cacheData.get(Clipboard.TEXT_TYPE);
++            if (text instanceof String s) {
++                WasmPage.post("clipboardWrite", s);
++            }
++        }
+     }
+ 
+     @Override
+diff --git a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/MonocleWindow.java b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/MonocleWindow.java
+index 41c4246e..e329e4c8 100644
+--- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/MonocleWindow.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/MonocleWindow.java
+@@ -337,6 +337,9 @@ final class MonocleWindow extends Window {
+ 
+     @Override
+     protected boolean _setTitle(long ptr, String title) {
++        if (WasmPlatform.isActive() && getOwner() == null) {
++            WasmPage.post("title", title);
++        }
+         return true;
+     }
+ 
+diff --git a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/WasmInputDeviceRegistry.java b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/WasmInputDeviceRegistry.java
+new file mode 100644
+index 00000000..ae067de1
+--- /dev/null
++++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/WasmInputDeviceRegistry.java
+@@ -0,0 +1,271 @@
++/*
++ * Copyright (c) 2026, the jabref-web authors.
++ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
++ *
++ * This code is free software; you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License version 2 only, as
++ * published by the Free Software Foundation, with the "Classpath" exception
++ * (see the LICENSE file of OpenJFX).
++ */
++package com.sun.glass.ui.monocle;
++
++import com.sun.glass.events.KeyEvent;
++import com.sun.glass.events.MouseEvent;
++import com.sun.glass.ui.Screen;
++import com.sun.javafx.tk.Toolkit;
++import java.lang.reflect.Field;
++import java.util.function.Consumer;
++
++/**
++ * Input from the web page. One thread blocks in {@link WasmSystem#waitEvent} and
++ * hands each event to the JavaFX event thread.
++ *
++ * Mouse buttons and motion go through {@link MouseInput} (enter/exit, drag, grabs, click
++ * counts). Keys are dispatched here, with the character the browser reports, so any
++ * keyboard layout types what it shows; modifier keys also go through {@link KeyInput},
++ * which mouse events read their modifiers from. The wheel is sent as scroll events in
++ * pixels, and the secondary button and the context-menu key open context menus (Monocle
++ * itself never sends menu events).
++ */
++class WasmInputDeviceRegistry extends InputDeviceRegistry {
++
++    // modifier bits the page sends
++    private static final int PAGE_SHIFT = 1, PAGE_CTRL = 2, PAGE_ALT = 4, PAGE_META = 8;
++
++    private final MouseState mouseState = new MouseState();
++    private final KeyState keyState = new KeyState();
++
++    WasmInputDeviceRegistry() {
++        InputDevice device = new InputDevice() {
++            @Override public boolean isTouch() { return false; }
++            @Override public boolean isMultiTouch() { return false; }
++            @Override public boolean isRelative() { return true; }
++            @Override public boolean is5Way() { return false; }
++            @Override public boolean isFullKeyboard() { return true; }
++        };
++        devices.add(device);
++        Thread t = new Thread(this::run, "Wasm Input");
++        t.setDaemon(true);
++        t.start();
++    }
++
++    private void run() {
++        NativePlatform platform = NativePlatformFactory.getNativePlatform();
++        RunnableProcessor rp = platform.getRunnableProcessor();
++        int[] ev = new int[WasmSystem.EVENT_SIZE];
++        while (true) {
++            WasmSystem.waitEvent(ev);
++            final int type = ev[0], a = ev[1], b = ev[2], c = ev[3], d = ev[4], e = ev[5];
++            final String arg = type == WasmSystem.EV_CALL ? WasmSystem.takeCallArgument() : null;
++            rp.invokeLater(() -> {
++                try {
++                    dispatch(type, a, b, c, d, e, arg);
++                } catch (Throwable t) {
++                    t.printStackTrace();
++                }
++            });
++        }
++    }
++
++    private static int glassModifiers(int m) {
++        int r = KeyEvent.MODIFIER_NONE;
++        if ((m & PAGE_SHIFT) != 0) r |= KeyEvent.MODIFIER_SHIFT;
++        if ((m & PAGE_CTRL) != 0) r |= KeyEvent.MODIFIER_CONTROL;
++        if ((m & PAGE_ALT) != 0) r |= KeyEvent.MODIFIER_ALT;
++        if ((m & PAGE_META) != 0) r |= KeyEvent.MODIFIER_WINDOWS;
++        return r;
++    }
++
++    /** Keeps KeyInput's modifier keys in step with the page (mouse events read them). */
++    private void syncModifiers(int m) {
++        KeyInput.getInstance().getState(keyState);
++        boolean changed = false;
++        changed |= setKey(KeyEvent.VK_SHIFT, (m & PAGE_SHIFT) != 0);
++        changed |= setKey(KeyEvent.VK_CONTROL, (m & PAGE_CTRL) != 0);
++        changed |= setKey(KeyEvent.VK_ALT, (m & PAGE_ALT) != 0);
++        changed |= setKey(KeyEvent.VK_WINDOWS, (m & PAGE_META) != 0);
++        if (changed) {
++            KeyInput.getInstance().setState(keyState);
++        }
++    }
++
++    private boolean setKey(int vk, boolean down) {
++        boolean isDown = keyState.getKeysPressed().containsInt(vk);
++        if (down && !isDown) {
++            keyState.pressKey(vk);
++            return true;
++        } else if (!down && isDown) {
++            keyState.releaseKey(vk);
++            return true;
++        }
++        return false;
++    }
++
++    private static boolean isModifierKey(int vk) {
++        return vk == KeyEvent.VK_SHIFT || vk == KeyEvent.VK_CONTROL || vk == KeyEvent.VK_ALT
++                || vk == KeyEvent.VK_WINDOWS || vk == KeyEvent.VK_COMMAND
++                || vk == KeyEvent.VK_ALT_GRAPH;
++    }
++
++    private static MonocleView focusedView() {
++        MonocleWindow window = MonocleWindowManager.getInstance().getFocusedWindow();
++        return window == null ? null : (MonocleView) window.getView();
++    }
++
++    private static int glassButton(int b) {
++        switch (b) {
++            case 0: return MouseEvent.BUTTON_LEFT;
++            case 1: return MouseEvent.BUTTON_OTHER;
++            case 2: return MouseEvent.BUTTON_RIGHT;
++            case 3: return MouseEvent.BUTTON_BACK;
++            case 4: return MouseEvent.BUTTON_FORWARD;
++            default: return MouseEvent.BUTTON_NONE;
++        }
++    }
++
++    private void dispatch(int type, int a, int b, int c, int d, int e, String arg) {
++        switch (type) {
++            case WasmSystem.EV_MOUSE_MOVE: {
++                syncModifiers(d);
++                MouseInput.getInstance().getState(mouseState);
++                mouseState.setX(a);
++                mouseState.setY(b);
++                MouseInput.getInstance().setState(mouseState, false);
++                break;
++            }
++            case WasmSystem.EV_MOUSE_DOWN:
++            case WasmSystem.EV_MOUSE_UP: {
++                syncModifiers(d);
++                int button = glassButton(c);
++                if (button == MouseEvent.BUTTON_NONE) break;
++                MouseInput.getInstance().getState(mouseState);
++                mouseState.setX(a);
++                mouseState.setY(b);
++                if (type == WasmSystem.EV_MOUSE_DOWN) {
++                    mouseState.pressButton(button);
++                } else {
++                    mouseState.releaseButton(button);
++                }
++                MouseInput.getInstance().setState(mouseState, false);
++                if (type == WasmSystem.EV_MOUSE_DOWN && button == MouseEvent.BUTTON_RIGHT) {
++                    MonocleWindow w = MonocleWindowManager.getInstance().getWindowForLocation(a, b);
++                    if (w != null && w.getView() != null) {
++                        MonocleView view = (MonocleView) w.getView();
++                        int rx = a - w.getX(), ry = b - w.getY();
++                        RunnableProcessor.runLater(() -> view.notifyMenu(rx, ry, a, b, false));
++                    }
++                }
++                break;
++            }
++            case WasmSystem.EV_WHEEL: {
++                syncModifiers(d);
++                MonocleWindow w = MonocleWindowManager.getInstance().getWindowForLocation(a, b);
++                if (w == null || w.getView() == null) break;
++                MonocleView view = (MonocleView) w.getView();
++                // the page sends wheel distances in pixels (y down positive); JavaFX's
++                // positive deltaY scrolls up. 40 pixels make one "line".
++                double dy = -c / 40.0, dx = -e / 40.0;
++                int mods = glassModifiers(d);
++                view.notifyScroll(a - w.getX(), b - w.getY(), a, b, dx, dy, mods,
++                                  1, 1, 3, 3, 40.0, 40.0);
++                break;
++            }
++            case WasmSystem.EV_KEY_DOWN:
++            case WasmSystem.EV_KEY_UP: {
++                int vk = a;
++                int mods = glassModifiers(c);
++                if (isModifierKey(vk)) {
++                    syncModifiers(c);
++                    break;
++                }
++                syncModifiers(c);
++                MonocleView view = focusedView();
++                if (view == null) break;
++                if (type == WasmSystem.EV_KEY_UP) {
++                    view.notifyKey(KeyEvent.RELEASE, vk, new char[0], mods);
++                    break;
++                }
++                char[] chars = b > 0 ? Character.toChars(b) : new char[0];
++                view.notifyKey(KeyEvent.PRESS, vk, chars, mods);
++                if (chars.length > 0) {
++                    view.notifyKey(KeyEvent.TYPED, vk, chars, mods);
++                }
++                if (vk == KeyEvent.VK_CONTEXT_MENU) {
++                    MonocleWindow w = MonocleWindowManager.getInstance().getFocusedWindow();
++                    if (w != null) {
++                        view.notifyMenu(w.getWidth() / 2, w.getHeight() / 2,
++                                        w.getX() + w.getWidth() / 2, w.getY() + w.getHeight() / 2, true);
++                    }
++                }
++                break;
++            }
++            case WasmSystem.EV_TYPED: {
++                MonocleView view = focusedView();
++                if (view == null || a <= 0) break;
++                char[] chars = Character.toChars(a);
++                int mods = glassModifiers(c);
++                view.notifyKey(KeyEvent.TYPED, KeyEvent.VK_UNDEFINED, chars, mods);
++                break;
++            }
++            case WasmSystem.EV_RESIZE:
++                resize(a, b);
++                break;
++            case WasmSystem.EV_MOUSE_LEAVE:
++                break;
++            case WasmSystem.EV_FOCUS:
++                if (a == 0) {
++                    // the page lost focus: release modifiers so none stay stuck
++                    syncModifiers(0);
++                }
++                break;
++            case WasmSystem.EV_CALL: {
++                if (arg == null) break;
++                int nl = arg.indexOf('\n');
++                String method = nl < 0 ? arg : arg.substring(0, nl);
++                String value = nl < 0 ? "" : arg.substring(nl + 1);
++                Consumer<String> handler = WasmPlatform.pageRequestHandlers.get(method);
++                if (handler != null) {
++                    handler.accept(value);
++                } else {
++                    System.err.println("jfxwasm: no handler for page request " + method);
++                }
++                break;
++            }
++            default:
++                break;
++        }
++    }
++
++    /** The canvas changed size: resize the screen, refit maximized and full-screen windows. */
++    private static void resize(int w, int h) {
++        NativeScreen ns = NativePlatformFactory.getNativePlatform().getScreen();
++        if (!(ns instanceof WasmScreen screen)) return;
++        if (screen.getWidth() == w && screen.getHeight() == h) return;
++        screen.resize(w, h);
++        Screen.notifySettingsChanged();
++        for (MonocleWindow window : windows()) {
++            if (window.isMaximized()) {
++                window._maximize(0L, true, false);
++            } else {
++                // keep windows on the screen
++                int x = Math.max(0, Math.min(window.getX(), w - window.getWidth()));
++                int y = Math.max(0, Math.min(window.getY(), h - window.getHeight()));
++                if (x != window.getX() || y != window.getY()) {
++                    window.setBounds(x, y, true, true, -1, -1, -1, -1, 0, 0);
++                }
++            }
++        }
++        MonocleWindowManager.getInstance().repaintAll();
++        Toolkit.getToolkit().requestNextPulse();
++    }
++
++    private static MonocleWindow[] windows() {
++        try {
++            Field f = MonocleWindowManager.class.getDeclaredField("windows");
++            f.setAccessible(true);
++            return ((MonocleWindow[]) f.get(MonocleWindowManager.getInstance())).clone();
++        } catch (ReflectiveOperationException ex) {
++            return new MonocleWindow[0];
++        }
++    }
++}
+diff --git a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/WasmPage.java b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/WasmPage.java
+new file mode 100644
+index 00000000..555473b9
+--- /dev/null
++++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/WasmPage.java
+@@ -0,0 +1,128 @@
++/*
++ * Copyright (c) 2026, the jabref-web authors.
++ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
++ *
++ * This code is free software; you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License version 2 only, as
++ * published by the Free Software Foundation, with the "Classpath" exception
++ * (see the LICENSE file of OpenJFX).
++ */
++package com.sun.glass.ui.monocle;
++
++import com.sun.glass.ui.CommonDialogs.ExtensionFilter;
++import com.sun.glass.ui.CommonDialogs.FileChooserResult;
++import java.io.File;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.function.Consumer;
++
++/**
++ * Connection between JavaFX on the Wasm platform and the web page around it.
++ * Applications reach it with
++ * {@code --add-exports javafx.graphics/com.sun.glass.ui.monocle=ALL-UNNAMED}.
++ *
++ * <ul>
++ * <li>{@link #call}/{@link #post}: run {@code jfxwasm.handlers[method](argument)} in the
++ *     page (with or without waiting for its string answer);</li>
++ * <li>{@link #onRequest}: handle {@code jfxwasm.callJava(method, argument)} from the page,
++ *     on the JavaFX application thread.</li>
++ * </ul>
++ */
++public final class WasmPage {
++
++    private WasmPage() { }
++
++    public static boolean isActive() {
++        return WasmPlatform.isActive();
++    }
++
++    public static String call(String method, String argument) {
++        return WasmSystem.call(method, argument == null ? "" : argument);
++    }
++
++    public static void post(String method, String argument) {
++        WasmSystem.post(method, argument == null ? "" : argument);
++    }
++
++    public static void onRequest(String method, Consumer<String> handler) {
++        WasmPlatform.onPageRequest(method, handler);
++    }
++
++    // ---------------------------------------------------------------- JSON
++
++    static String json(String s) {
++        if (s == null) return "null";
++        StringBuilder b = new StringBuilder(s.length() + 2).append('"');
++        for (int i = 0; i < s.length(); i++) {
++            char c = s.charAt(i);
++            switch (c) {
++                case '"': b.append("\\\""); break;
++                case '\\': b.append("\\\\"); break;
++                case '\n': b.append("\\n"); break;
++                case '\r': b.append("\\r"); break;
++                case '\t': b.append("\\t"); break;
++                default:
++                    if (c < 0x20) b.append(String.format("\\u%04x", (int) c));
++                    else b.append(c);
++            }
++        }
++        return b.append('"').toString();
++    }
++
++    // ---------------------------------------------------------------- dialogs
++
++    /** Glass file chooser on the page (CommonDialogs type: 0 open, 1 save). */
++    static FileChooserResult showFileChooser(String folder, String filename, String title,
++                                             int type, boolean multipleMode,
++                                             ExtensionFilter[] filters, int defaultFilterIndex) {
++        StringBuilder j = new StringBuilder("{");
++        j.append("\"type\":").append(json(type == 1 ? "save" : "open"));
++        j.append(",\"multiple\":").append(multipleMode);
++        j.append(",\"title\":").append(json(title));
++        j.append(",\"folder\":").append(json(folder));
++        j.append(",\"filename\":").append(json(filename));
++        j.append(",\"defaultFilter\":").append(defaultFilterIndex);
++        j.append(",\"filters\":[");
++        if (filters != null) {
++            for (int i = 0; i < filters.length; i++) {
++                if (i > 0) j.append(',');
++                j.append("{\"description\":").append(json(filters[i].getDescription()));
++                j.append(",\"extensions\":[");
++                List<String> ext = filters[i].getExtensions();
++                for (int k = 0; k < ext.size(); k++) {
++                    if (k > 0) j.append(',');
++                    j.append(json(ext.get(k)));
++                }
++                j.append("]}");
++            }
++        }
++        j.append("]}");
++        String answer = call("fileChooser", j.toString());
++        List<File> files = new ArrayList<>();
++        ExtensionFilter chosen = null;
++        if (answer != null && !answer.isEmpty()) {
++            // first line: index of the chosen filter (or -1); then one path per line
++            String[] lines = answer.split("\n");
++            try {
++                int fi = Integer.parseInt(lines[0].trim());
++                if (filters != null && fi >= 0 && fi < filters.length) chosen = filters[fi];
++            } catch (NumberFormatException ignored) {
++            }
++            for (int i = 1; i < lines.length; i++) {
++                if (!lines[i].isEmpty()) files.add(new File(lines[i]));
++            }
++        }
++        return new FileChooserResult(files, chosen);
++    }
++
++    static File showFolderChooser(String folder, String title) {
++        StringBuilder j = new StringBuilder("{\"type\":\"folder\"");
++        j.append(",\"title\":").append(json(title));
++        j.append(",\"folder\":").append(json(folder));
++        j.append('}');
++        String answer = call("fileChooser", j.toString());
++        if (answer == null || answer.isEmpty()) return null;
++        String[] lines = answer.split("\n");
++        return lines.length > 1 && !lines[1].isEmpty() ? new File(lines[1]) : null;
++    }
++}
+diff --git a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/WasmPlatform.java b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/WasmPlatform.java
+new file mode 100644
+index 00000000..af30451f
+--- /dev/null
++++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/WasmPlatform.java
+@@ -0,0 +1,105 @@
++/*
++ * Copyright (c) 2026, the jabref-web authors.
++ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
++ *
++ * This code is free software; you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License version 2 only, as
++ * published by the Free Software Foundation, with the "Classpath" exception
++ * (see the LICENSE file of OpenJFX).
++ */
++package com.sun.glass.ui.monocle;
++
++import com.sun.glass.ui.Size;
++import java.util.Map;
++import java.util.concurrent.ConcurrentHashMap;
++import java.util.function.Consumer;
++
++/**
++ * Monocle platform for a web page: the screen is a canvas (WasmScreen), input comes from
++ * the page's DOM events (WasmInputDeviceRegistry), and the mouse pointer is the browser's
++ * own, so cursor shapes become CSS cursors.
++ */
++class WasmPlatform extends NativePlatform {
++
++    /** Handlers for requests the page sends to Java (EV_CALL), by method name. */
++    static final Map<String, Consumer<String>> pageRequestHandlers = new ConcurrentHashMap<>();
++
++    /**
++     * Registers a handler for requests the page makes with
++     * {@code jfxwasm.callJava(method, argument)}. Handlers run on the JavaFX
++     * application thread. Public entry point: {@link com.sun.glass.ui.monocle.WasmPage}.
++     */
++    static void onPageRequest(String method, Consumer<String> handler) {
++        pageRequestHandlers.put(method, handler);
++    }
++
++    /** True while text pasted in the page is copied into the JavaFX clipboard. */
++    static volatile boolean settingClipboardFromPage;
++
++    WasmPlatform() {
++        // the page pastes: its clipboard text becomes the system clipboard, then the
++        // page sends the paste shortcut itself
++        onPageRequest("paste", text -> {
++            settingClipboardFromPage = true;
++            try {
++                javafx.scene.input.ClipboardContent content = new javafx.scene.input.ClipboardContent();
++                content.putString(text);
++                javafx.scene.input.Clipboard.getSystemClipboard().setContent(content);
++            } finally {
++                settingClipboardFromPage = false;
++            }
++        });
++    }
++
++    @Override
++    protected InputDeviceRegistry createInputDeviceRegistry() {
++        return new WasmInputDeviceRegistry();
++    }
++
++    @Override
++    protected NativeCursor createCursor() {
++        return new NativeCursor() {
++            @Override Size getBestSize() { return new Size(32, 32); }
++            @Override void setVisibility(boolean visibility) { isVisible = visibility; }
++            @Override void setImage(byte[] cursorImage) { }
++            @Override void setLocation(int x, int y) { }
++            @Override void setHotSpot(int hotspotX, int hotspotY) { }
++            @Override void shutdown() { }
++        };
++    }
++
++    @Override
++    protected NativeScreen createScreen() {
++        return new WasmScreen();
++    }
++
++    /** CSS cursor for a Glass cursor type. */
++    static String cssCursor(int type) {
++        switch (type) {
++            case com.sun.glass.ui.Cursor.CURSOR_TEXT: return "text";
++            case com.sun.glass.ui.Cursor.CURSOR_CROSSHAIR: return "crosshair";
++            case com.sun.glass.ui.Cursor.CURSOR_CLOSED_HAND: return "grabbing";
++            case com.sun.glass.ui.Cursor.CURSOR_OPEN_HAND: return "grab";
++            case com.sun.glass.ui.Cursor.CURSOR_POINTING_HAND: return "pointer";
++            case com.sun.glass.ui.Cursor.CURSOR_RESIZE_LEFT: return "w-resize";
++            case com.sun.glass.ui.Cursor.CURSOR_RESIZE_RIGHT: return "e-resize";
++            case com.sun.glass.ui.Cursor.CURSOR_RESIZE_UP: return "n-resize";
++            case com.sun.glass.ui.Cursor.CURSOR_RESIZE_DOWN: return "s-resize";
++            case com.sun.glass.ui.Cursor.CURSOR_RESIZE_LEFTRIGHT: return "ew-resize";
++            case com.sun.glass.ui.Cursor.CURSOR_RESIZE_UPDOWN: return "ns-resize";
++            case com.sun.glass.ui.Cursor.CURSOR_RESIZE_NORTHWEST: return "nw-resize";
++            case com.sun.glass.ui.Cursor.CURSOR_RESIZE_NORTHEAST: return "ne-resize";
++            case com.sun.glass.ui.Cursor.CURSOR_RESIZE_SOUTHWEST: return "sw-resize";
++            case com.sun.glass.ui.Cursor.CURSOR_RESIZE_SOUTHEAST: return "se-resize";
++            case com.sun.glass.ui.Cursor.CURSOR_MOVE: return "move";
++            case com.sun.glass.ui.Cursor.CURSOR_WAIT: return "wait";
++            case com.sun.glass.ui.Cursor.CURSOR_DISAPPEAR:
++            case com.sun.glass.ui.Cursor.CURSOR_NONE: return "none";
++            default: return "default";
++        }
++    }
++
++    static boolean isActive() {
++        return NativePlatformFactory.getNativePlatform() instanceof WasmPlatform;
++    }
++}
+diff --git a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/WasmPlatformFactory.java b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/WasmPlatformFactory.java
+new file mode 100644
+index 00000000..cc49d97a
+--- /dev/null
++++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/WasmPlatformFactory.java
+@@ -0,0 +1,34 @@
++/*
++ * Copyright (c) 2026, the jabref-web authors.
++ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
++ *
++ * This code is free software; you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License version 2 only, as
++ * published by the Free Software Foundation, with the "Classpath" exception
++ * (see the LICENSE file of OpenJFX).
++ */
++package com.sun.glass.ui.monocle;
++
++/** Selected with -Dmonocle.platform=Wasm. */
++class WasmPlatformFactory extends NativePlatformFactory {
++
++    @Override
++    protected boolean matches() {
++        return true;
++    }
++
++    @Override
++    protected int getMajorVersion() {
++        return 1;
++    }
++
++    @Override
++    protected int getMinorVersion() {
++        return 0;
++    }
++
++    @Override
++    protected NativePlatform createNativePlatform() {
++        return new WasmPlatform();
++    }
++}
+diff --git a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/WasmScreen.java b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/WasmScreen.java
+new file mode 100644
+index 00000000..679f93a4
+--- /dev/null
++++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/WasmScreen.java
+@@ -0,0 +1,75 @@
++/*
++ * Copyright (c) 2026, the jabref-web authors.
++ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
++ *
++ * This code is free software; you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License version 2 only, as
++ * published by the Free Software Foundation, with the "Classpath" exception
++ * (see the LICENSE file of OpenJFX).
++ */
++package com.sun.glass.ui.monocle;
++
++import com.sun.glass.ui.Pixels;
++import java.nio.Buffer;
++import java.nio.ByteBuffer;
++import java.nio.IntBuffer;
++
++/**
++ * The web page's canvas as a Monocle screen. Window contents are composed into a
++ * framebuffer in native code (the same rules as {@link Framebuffer}, which would be
++ * far too slow per pixel on an interpreter), and each frame is handed to the page.
++ */
++class WasmScreen implements NativeScreen {
++
++    private volatile int width;
++    private volatile int height;
++
++    WasmScreen() {
++        int[] size = WasmSystem.getScreenSize();
++        width = Math.max(1, size[0]);
++        height = Math.max(1, size[1]);
++        WasmSystem.setFramebufferSize(width, height);
++    }
++
++    /** Called on the event thread when the page's canvas changes size. */
++    void resize(int w, int h) {
++        synchronized (NativeScreen.framebufferSwapLock) {
++            width = Math.max(1, w);
++            height = Math.max(1, h);
++            WasmSystem.setFramebufferSize(width, height);
++        }
++    }
++
++    @Override public int getDepth() { return 32; }
++    @Override public int getNativeFormat() { return Pixels.Format.BYTE_BGRA_PRE; }
++    @Override public int getWidth() { return width; }
++    @Override public int getHeight() { return height; }
++    @Override public float getScale() { return 1.0f; }
++    @Override public long getNativeHandle() { return 1L; }
++    @Override public int getDPI() { return 96; }
++    @Override public void shutdown() { }
++
++    @Override
++    public void uploadPixels(Buffer b, int x, int y, int w, int h, float alpha) {
++        if (b.isDirect()) {
++            WasmSystem.composeDirect(b, x, y, w, h, alpha);
++        } else if (b instanceof IntBuffer ib) {
++            WasmSystem.composeInts(ib.array(), ib.arrayOffset(), x, y, w, h, alpha);
++        } else {
++            ByteBuffer bb = (ByteBuffer) b;
++            WasmSystem.composeBytes(bb.array(), bb.arrayOffset(), x, y, w, h, alpha);
++        }
++    }
++
++    @Override
++    public void swapBuffers() {
++        synchronized (NativeScreen.framebufferSwapLock) {
++            WasmSystem.present();
++        }
++    }
++
++    @Override
++    public ByteBuffer getScreenCapture() {
++        return WasmSystem.framebuffer();
++    }
++}
+diff --git a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/WasmSystem.java b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/WasmSystem.java
+new file mode 100644
+index 00000000..97b95c10
+--- /dev/null
++++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/monocle/WasmSystem.java
+@@ -0,0 +1,70 @@
++/*
++ * Copyright (c) 2026, the jabref-web authors.
++ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
++ *
++ * This code is free software; you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License version 2 only, as
++ * published by the Free Software Foundation, with the "Classpath" exception
++ * (see the LICENSE file of OpenJFX).
++ */
++package com.sun.glass.ui.monocle;
++
++import com.sun.glass.utils.NativeLibLoader;
++
++/**
++ * Natives of the Monocle "Wasm" platform (libglass_wasm): a canvas in the web page
++ * is the screen, and the page delivers mouse, wheel, keyboard and resize events.
++ * See native-glass/wasm/glass_wasm.c.
++ */
++final class WasmSystem {
++
++    static {
++        NativeLibLoader.loadLibrary("glass_wasm");
++    }
++
++    // event records written by waitEvent: {type, a, b, c, d, e}
++    static final int EV_MOUSE_MOVE = 1;   // x, y, -, modifiers
++    static final int EV_MOUSE_DOWN = 2;   // x, y, button, modifiers
++    static final int EV_MOUSE_UP = 3;     // x, y, button, modifiers
++    static final int EV_WHEEL = 4;        // x, y, dy (1/120 notch units), modifiers, dx
++    static final int EV_KEY_DOWN = 5;     // glass key code, code point (0: none), modifiers
++    static final int EV_KEY_UP = 6;       // glass key code, -, modifiers
++    static final int EV_RESIZE = 7;       // width, height
++    static final int EV_TYPED = 8;        // code point, -, modifiers
++    static final int EV_FOCUS = 9;        // 1 gained, 0 lost
++    static final int EV_MOUSE_LEAVE = 10;
++    static final int EV_CALL = 11;        // page request: id (string from takeCallArgument)
++
++    static final int EVENT_SIZE = 6;
++
++    private WasmSystem() { }
++
++    /** Current canvas size in CSS pixels: {width, height}. */
++    static native int[] getScreenSize();
++
++    /** Reallocates the framebuffer (screen size changed). */
++    static native void setFramebufferSize(int width, int height);
++
++    /** Composes a window's pixels (BGRA, premultiplied) into the framebuffer. */
++    static native void composeInts(int[] pixels, int offset, int x, int y, int w, int h, float alpha);
++    static native void composeBytes(byte[] pixels, int offset, int x, int y, int w, int h, float alpha);
++    static native void composeDirect(java.nio.Buffer pixels, int x, int y, int w, int h, float alpha);
++
++    /** Ends a frame: hands the composed framebuffer to the page. */
++    static native void present();
++
++    /** The framebuffer (BGRA premultiplied), for Robot screen captures. */
++    static native java.nio.ByteBuffer framebuffer();
++
++    /** Blocks until the page posts an event; fills {@code out} (EVENT_SIZE ints). */
++    static native void waitEvent(int[] out);
++
++    /** Argument of the last EV_CALL event (a string the page passed). */
++    static native String takeCallArgument();
++
++    /** Runs a request in the page and waits for its answer (a string, or null). */
++    static native String call(String method, String argument);
++
++    /** Same, without waiting for an answer. */
++    static native void post(String method, String argument);
++}
+diff --git a/modules/javafx.graphics/src/main/native-font/fontpath_linux.c b/modules/javafx.graphics/src/main/native-font/fontpath_linux.c
+index 651fb332..4bafb79a 100644
+--- a/modules/javafx.graphics/src/main/native-font/fontpath_linux.c
++++ b/modules/javafx.graphics/src/main/native-font/fontpath_linux.c
+@@ -23,7 +23,7 @@
+  * questions.
+  */
+ 
+-#if defined (__linux__) && ! defined (ANDROID_NDK)
++#if (defined (__linux__) || defined (__EMSCRIPTEN__)) && ! defined (ANDROID_NDK)
+ 
+ #include <string.h>
+ #include <stdio.h>
+diff --git a/modules/javafx.graphics/src/main/native-font/freetype.c b/modules/javafx.graphics/src/main/native-font/freetype.c
+index 9c1b9d42..375dc30f 100644
+--- a/modules/javafx.graphics/src/main/native-font/freetype.c
++++ b/modules/javafx.graphics/src/main/native-font/freetype.c
+@@ -23,7 +23,7 @@
+  * questions.
+  */
+ 
+-#if defined __linux__ || ANDROID_NDK
++#if defined __linux__ || ANDROID_NDK || defined __EMSCRIPTEN__
+ #if defined _ENABLE_PANGO || _ENABLE_HARFBUZZ
+ 
+ #include <jni.h>
+diff --git a/modules/javafx.graphics/src/main/native-glass/wasm/glass_wasm.c b/modules/javafx.graphics/src/main/native-glass/wasm/glass_wasm.c
+new file mode 100644
+index 00000000..6db0e530
+--- /dev/null
++++ b/modules/javafx.graphics/src/main/native-glass/wasm/glass_wasm.c
+@@ -0,0 +1,442 @@
++/*
++ * Copyright (c) 2026, the jabref-web authors.
++ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
++ *
++ * This code is free software; you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License version 2 only, as
++ * published by the Free Software Foundation, with the "Classpath" exception
++ * (see the LICENSE file of OpenJFX).
++ */
++
++/*
++ * libglass_wasm: natives of the Monocle "Wasm" platform (com.sun.glass.ui.monocle.WasmSystem).
++ *
++ * Java threads are pthreads (Web Workers); the page's DOM lives on the browser's main
++ * thread. The two sides meet here:
++ *
++ *  - frames: Java composes window contents into `fb` (BGRA premultiplied, the rules of
++ *    Monocle's Framebuffer) and present() converts the changed rectangle into `rgba`. The
++ *    page takes it on its next animation frame (jfxwasm_take_frame/jfxwasm_release_frame)
++ *    and draws it with putImageData.
++ *  - events: the page pushes mouse/key/resize records into a queue (jfxwasm_push_event);
++ *    a Java thread blocks in waitEvent().
++ *  - requests: Java runs a handler in the page (call/post) and, for call, waits for the
++ *    string it answers with (jfxwasm_call_done). The page sends requests to Java as
++ *    EV_CALL events (jfxwasm_call_java).
++ */
++
++#include <jni.h>
++#include <pthread.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include <emscripten.h>
++#include <emscripten/threading.h>
++
++#define EVENT_SIZE 6
++#define EV_MOUSE_MOVE 1
++#define EV_CALL 11
++#define QUEUE_CAP 4096
++
++/* ------------------------------------------------------------------ helpers */
++
++/* UTF-16 (Java) <-> UTF-8 (JavaScript), including surrogate pairs */
++static char *jstring_to_utf8(JNIEnv *env, jstring s) {
++    if (s == NULL) return NULL;
++    jsize n = (*env)->GetStringLength(env, s);
++    const jchar *c = (*env)->GetStringChars(env, s, NULL);
++    char *out = malloc((size_t)n * 3 + 1);
++    size_t o = 0;
++    for (jsize i = 0; i < n; i++) {
++        uint32_t cp = c[i];
++        if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < n && c[i + 1] >= 0xDC00 && c[i + 1] <= 0xDFFF) {
++            cp = 0x10000 + ((cp - 0xD800) << 10) + (c[i + 1] - 0xDC00);
++            i++;
++        }
++        if (cp < 0x80) {
++            out[o++] = (char)cp;
++        } else if (cp < 0x800) {
++            out[o++] = (char)(0xC0 | (cp >> 6));
++            out[o++] = (char)(0x80 | (cp & 0x3F));
++        } else if (cp < 0x10000) {
++            out[o++] = (char)(0xE0 | (cp >> 12));
++            out[o++] = (char)(0x80 | ((cp >> 6) & 0x3F));
++            out[o++] = (char)(0x80 | (cp & 0x3F));
++        } else {
++            out[o++] = (char)(0xF0 | (cp >> 18));
++            out[o++] = (char)(0x80 | ((cp >> 12) & 0x3F));
++            out[o++] = (char)(0x80 | ((cp >> 6) & 0x3F));
++            out[o++] = (char)(0x80 | (cp & 0x3F));
++        }
++    }
++    out[o] = 0;
++    (*env)->ReleaseStringChars(env, s, c);
++    return out;
++}
++
++static jstring utf8_to_jstring(JNIEnv *env, const char *s) {
++    if (s == NULL) return NULL;
++    size_t len = strlen(s);
++    jchar *buf = malloc((len + 1) * sizeof(jchar));
++    jsize n = 0;
++    const unsigned char *p = (const unsigned char *)s, *end = p + len;
++    while (p < end) {
++        uint32_t cp;
++        if (*p < 0x80) { cp = *p++; }
++        else if ((*p & 0xE0) == 0xC0 && p + 1 < end) { cp = ((p[0] & 0x1F) << 6) | (p[1] & 0x3F); p += 2; }
++        else if ((*p & 0xF0) == 0xE0 && p + 2 < end) { cp = ((p[0] & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F); p += 3; }
++        else if ((*p & 0xF8) == 0xF0 && p + 3 < end) {
++            cp = ((p[0] & 0x07) << 18) | ((p[1] & 0x3F) << 12) | ((p[2] & 0x3F) << 6) | (p[3] & 0x3F); p += 4;
++        } else { cp = 0xFFFD; p++; }
++        if (cp >= 0x10000) {
++            cp -= 0x10000;
++            buf[n++] = (jchar)(0xD800 + (cp >> 10));
++            buf[n++] = (jchar)(0xDC00 + (cp & 0x3FF));
++        } else {
++            buf[n++] = (jchar)cp;
++        }
++    }
++    jstring r = (*env)->NewString(env, buf, n);
++    free(buf);
++    return r;
++}
++
++/* ------------------------------------------------------------------ screen size */
++
++static volatile int page_width = 1280, page_height = 800;
++
++/* The page sets the canvas size before Java starts; later changes arrive as EV_RESIZE. */
++EMSCRIPTEN_KEEPALIVE void jfxwasm_set_screen_size(int w, int h) {
++    if (w > 0) page_width = w;
++    if (h > 0) page_height = h;
++}
++
++/* ------------------------------------------------------------------ framebuffer */
++
++static pthread_mutex_t fb_lock = PTHREAD_MUTEX_INITIALIZER;
++static uint32_t *fb;          /* composition, BGRA premultiplied (0xAARRGGBB words) */
++static uint8_t *rgba;         /* what the page draws, RGBA */
++static int fb_w, fb_h;
++static int received;          /* a window was composed since the last present */
++static int dx0, dy0, dx1, dy1;      /* rectangle composed in this frame */
++static int px0, py0, px1, py1;      /* rectangle converted, not yet taken by the page */
++static volatile int frame_posted;
++
++static void union_rect(int *x0, int *y0, int *x1, int *y1, int ax0, int ay0, int ax1, int ay1) {
++    if (*x1 <= *x0 || *y1 <= *y0) { *x0 = ax0; *y0 = ay0; *x1 = ax1; *y1 = ay1; return; }
++    if (ax0 < *x0) *x0 = ax0;
++    if (ay0 < *y0) *y0 = ay0;
++    if (ax1 > *x1) *x1 = ax1;
++    if (ay1 > *y1) *y1 = ay1;
++}
++
++JNIEXPORT jintArray JNICALL Java_com_sun_glass_ui_monocle_WasmSystem_getScreenSize(JNIEnv *env, jclass cls) {
++    jint v[2] = { page_width, page_height };
++    jintArray a = (*env)->NewIntArray(env, 2);
++    (*env)->SetIntArrayRegion(env, a, 0, 2, v);
++    return a;
++}
++
++JNIEXPORT void JNICALL Java_com_sun_glass_ui_monocle_WasmSystem_setFramebufferSize(JNIEnv *env, jclass cls, jint w, jint h) {
++    pthread_mutex_lock(&fb_lock);
++    if (w != fb_w || h != fb_h || fb == NULL) {
++        free(fb);
++        free(rgba);
++        fb = calloc((size_t)w * h, 4);
++        rgba = calloc((size_t)w * h, 4);
++        for (size_t i = 0; i < (size_t)w * h; i++) rgba[i * 4 + 3] = 255;
++        fb_w = w;
++        fb_h = h;
++    }
++    received = 0;
++    dx0 = dy0 = dx1 = dy1 = 0;
++    px0 = 0; py0 = 0; px1 = w; py1 = h;
++    pthread_mutex_unlock(&fb_lock);
++}
++
++static inline uint32_t blend32(uint32_t src, uint32_t dst, int alphaMul) {
++    int srcA = (((src >> 24) & 0xff) * alphaMul) >> 8;
++    int srcR = (src >> 16) & 0xff, srcG = (src >> 8) & 0xff, srcB = src & 0xff;
++    int dstA = (dst >> 24) & 0xff, dstR = (dst >> 16) & 0xff, dstG = (dst >> 8) & 0xff, dstB = dst & 0xff;
++    /* premultiplied source over destination; the source colour is scaled with the
++       window alpha the same way Framebuffer.blend32 does */
++    int inv = 255 - srcA;
++    int oA = srcA + (dstA * inv) / 255;
++    int oR = (srcR * alphaMul >> 8) + (dstR * inv) / 255;
++    int oG = (srcG * alphaMul >> 8) + (dstG * inv) / 255;
++    int oB = (srcB * alphaMul >> 8) + (dstB * inv) / 255;
++    if (oR > 255) oR = 255;
++    if (oG > 255) oG = 255;
++    if (oB > 255) oB = 255;
++    return ((uint32_t)oA << 24) | ((uint32_t)oR << 16) | ((uint32_t)oG << 8) | (uint32_t)oB;
++}
++
++static void compose(const uint32_t *src, int pX, int pY, int pW, int pH, float alpha) {
++    int stride = pW;
++    int start = 0;
++    pthread_mutex_lock(&fb_lock);
++    if (fb == NULL) { pthread_mutex_unlock(&fb_lock); return; }
++    if (pX < 0) { start -= pX; pW += pX; pX = 0; }
++    if (pY < 0) { start -= pY * stride; pH += pY; pY = 0; }
++    if (pX + pW > fb_w) pW = fb_w - pX;
++    if (pY + pH > fb_h) pH = fb_h - pY;
++    int alphaMul = (int)(((alpha < 1.0f ? alpha : 1.0f) * 256.0f) + 0.5f);
++    if (pW <= 0 || pH <= 0 || alphaMul <= 0) { pthread_mutex_unlock(&fb_lock); return; }
++    if (!received) {
++        if (alphaMul < 256 || start != 0 || pW != fb_w || pH != fb_h) {
++            memset(fb, 0, (size_t)fb_w * fb_h * 4);
++            union_rect(&dx0, &dy0, &dx1, &dy1, 0, 0, fb_w, fb_h);
++        }
++        for (int i = 0; i < pH; i++) {
++            memcpy(fb + (size_t)(pY + i) * fb_w + pX, src + start + (size_t)i * stride, (size_t)pW * 4);
++        }
++    } else {
++        for (int i = 0; i < pH; i++) {
++            uint32_t *d = fb + (size_t)(pY + i) * fb_w + pX;
++            const uint32_t *s = src + start + (size_t)i * stride;
++            if (alphaMul >= 255) {
++                for (int j = 0; j < pW; j++) {
++                    uint32_t sp = s[j];
++                    uint32_t a = sp >> 24;
++                    if (a == 0xff) d[j] = sp;
++                    else if (a != 0) d[j] = blend32(sp, d[j], 256);
++                }
++            } else {
++                for (int j = 0; j < pW; j++) d[j] = blend32(s[j], d[j], alphaMul);
++            }
++        }
++    }
++    union_rect(&dx0, &dy0, &dx1, &dy1, pX, pY, pX + pW, pY + pH);
++    received = 1;
++    pthread_mutex_unlock(&fb_lock);
++}
++
++JNIEXPORT void JNICALL Java_com_sun_glass_ui_monocle_WasmSystem_composeInts(JNIEnv *env, jclass cls,
++        jintArray pixels, jint offset, jint x, jint y, jint w, jint h, jfloat alpha) {
++    jint *p = (*env)->GetPrimitiveArrayCritical(env, pixels, NULL);
++    if (p == NULL) return;
++    compose((const uint32_t *)(p + offset), x, y, w, h, alpha);
++    (*env)->ReleasePrimitiveArrayCritical(env, pixels, p, JNI_ABORT);
++}
++
++JNIEXPORT void JNICALL Java_com_sun_glass_ui_monocle_WasmSystem_composeBytes(JNIEnv *env, jclass cls,
++        jbyteArray pixels, jint offset, jint x, jint y, jint w, jint h, jfloat alpha) {
++    jbyte *p = (*env)->GetPrimitiveArrayCritical(env, pixels, NULL);
++    if (p == NULL) return;
++    if (((uintptr_t)(p + offset) & 3) == 0) {
++        compose((const uint32_t *)(p + offset), x, y, w, h, alpha);
++    } else {
++        uint32_t *tmp = malloc((size_t)w * h * 4);
++        memcpy(tmp, p + offset, (size_t)w * h * 4);
++        compose(tmp, x, y, w, h, alpha);
++        free(tmp);
++    }
++    (*env)->ReleasePrimitiveArrayCritical(env, pixels, p, JNI_ABORT);
++}
++
++JNIEXPORT void JNICALL Java_com_sun_glass_ui_monocle_WasmSystem_composeDirect(JNIEnv *env, jclass cls,
++        jobject buffer, jint x, jint y, jint w, jint h, jfloat alpha) {
++    void *p = (*env)->GetDirectBufferAddress(env, buffer);
++    if (p != NULL) compose((const uint32_t *)p, x, y, w, h, alpha);
++}
++
++JNIEXPORT void JNICALL Java_com_sun_glass_ui_monocle_WasmSystem_present(JNIEnv *env, jclass cls) {
++    int post = 0;
++    pthread_mutex_lock(&fb_lock);
++    if (received && dx1 > dx0 && dy1 > dy0) {
++        for (int y = dy0; y < dy1; y++) {
++            const uint32_t *s = fb + (size_t)y * fb_w;
++            uint8_t *d = rgba + ((size_t)y * fb_w) * 4;
++            for (int x = dx0; x < dx1; x++) {
++                uint32_t v = s[x];
++                /* premultiplied over black: the colour components are what shows */
++                d[x * 4 + 0] = (uint8_t)(v >> 16);
++                d[x * 4 + 1] = (uint8_t)(v >> 8);
++                d[x * 4 + 2] = (uint8_t)v;
++                d[x * 4 + 3] = 255;
++            }
++        }
++        union_rect(&px0, &py0, &px1, &py1, dx0, dy0, dx1, dy1);
++        post = !frame_posted;
++        frame_posted = 1;
++    }
++    received = 0;
++    dx0 = dy0 = dx1 = dy1 = 0;
++    pthread_mutex_unlock(&fb_lock);
++    if (post) {
++        MAIN_THREAD_ASYNC_EM_ASM({ Module['jfxwasm']['requestFrame'](); });
++    }
++}
++
++/*
++ * Called by the page on the browser thread. If a frame is ready and the framebuffer is
++ * not being written, locks it and writes {address, width, height, x0, y0, x1, y1} to out,
++ * returning 1; the page copies the rectangle and calls jfxwasm_release_frame().
++ */
++EMSCRIPTEN_KEEPALIVE int jfxwasm_take_frame(int32_t *out) {
++    if (pthread_mutex_trylock(&fb_lock) != 0) return 0;
++    if (rgba == NULL || px1 <= px0 || py1 <= py0) {
++        frame_posted = 0;
++        pthread_mutex_unlock(&fb_lock);
++        return 0;
++    }
++    out[0] = (int32_t)(uintptr_t)rgba;
++    out[1] = fb_w;
++    out[2] = fb_h;
++    out[3] = px0;
++    out[4] = py0;
++    out[5] = px1;
++    out[6] = py1;
++    return 1;
++}
++
++EMSCRIPTEN_KEEPALIVE void jfxwasm_release_frame(void) {
++    px0 = py0 = px1 = py1 = 0;
++    frame_posted = 0;
++    pthread_mutex_unlock(&fb_lock);
++}
++
++JNIEXPORT jobject JNICALL Java_com_sun_glass_ui_monocle_WasmSystem_framebuffer(JNIEnv *env, jclass cls) {
++    if (fb == NULL) return NULL;
++    return (*env)->NewDirectByteBuffer(env, fb, (jlong)fb_w * fb_h * 4);
++}
++
++/* ------------------------------------------------------------------ events */
++
++static pthread_mutex_t q_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t q_cond = PTHREAD_COND_INITIALIZER;
++static int32_t queue[QUEUE_CAP][EVENT_SIZE];
++static int q_head, q_len;
++static char *call_args[QUEUE_CAP];
++static int ca_head, ca_len;
++
++static void push_locked(const int32_t ev[EVENT_SIZE]) {
++    if (q_len > 0 && ev[0] == EV_MOUSE_MOVE) {
++        int last = (q_head + q_len - 1) % QUEUE_CAP;
++        if (queue[last][0] == EV_MOUSE_MOVE) {          /* coalesce motion */
++            memcpy(queue[last], ev, sizeof(int32_t) * EVENT_SIZE);
++            return;
++        }
++    }
++    if (q_len == QUEUE_CAP) return;                     /* full: drop */
++    memcpy(queue[(q_head + q_len) % QUEUE_CAP], ev, sizeof(int32_t) * EVENT_SIZE);
++    q_len++;
++    pthread_cond_signal(&q_cond);
++}
++
++EMSCRIPTEN_KEEPALIVE void jfxwasm_push_event(int type, int a, int b, int c, int d, int e) {
++    int32_t ev[EVENT_SIZE] = { type, a, b, c, d, e };
++    pthread_mutex_lock(&q_lock);
++    push_locked(ev);
++    pthread_mutex_unlock(&q_lock);
++}
++
++/* The page asks Java to do something: "method\nargument" (UTF-8). */
++EMSCRIPTEN_KEEPALIVE void jfxwasm_call_java(const char *request) {
++    int32_t ev[EVENT_SIZE] = { EV_CALL, 0, 0, 0, 0, 0 };
++    pthread_mutex_lock(&q_lock);
++    if (ca_len < QUEUE_CAP && q_len < QUEUE_CAP) {
++        call_args[(ca_head + ca_len) % QUEUE_CAP] = strdup(request ? request : "");
++        ca_len++;
++        push_locked(ev);
++    }
++    pthread_mutex_unlock(&q_lock);
++}
++
++JNIEXPORT void JNICALL Java_com_sun_glass_ui_monocle_WasmSystem_waitEvent(JNIEnv *env, jclass cls, jintArray out) {
++    int32_t ev[EVENT_SIZE];
++    pthread_mutex_lock(&q_lock);
++    while (q_len == 0) pthread_cond_wait(&q_cond, &q_lock);
++    memcpy(ev, queue[q_head], sizeof ev);
++    q_head = (q_head + 1) % QUEUE_CAP;
++    q_len--;
++    pthread_mutex_unlock(&q_lock);
++    (*env)->SetIntArrayRegion(env, out, 0, EVENT_SIZE, (jint *)ev);
++}
++
++JNIEXPORT jstring JNICALL Java_com_sun_glass_ui_monocle_WasmSystem_takeCallArgument(JNIEnv *env, jclass cls) {
++    char *s = NULL;
++    pthread_mutex_lock(&q_lock);
++    if (ca_len > 0) {
++        s = call_args[ca_head];
++        ca_head = (ca_head + 1) % QUEUE_CAP;
++        ca_len--;
++    }
++    pthread_mutex_unlock(&q_lock);
++    if (s == NULL) return NULL;
++    jstring r = utf8_to_jstring(env, s);
++    free(s);
++    return r;
++}
++
++/* ------------------------------------------------------------------ requests to the page */
++
++typedef struct Pending {
++    int id;
++    int done;
++    char *result;
++    struct Pending *next;
++} Pending;
++
++static pthread_mutex_t call_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t call_cond = PTHREAD_COND_INITIALIZER;
++static Pending *pending;
++static int call_seq;
++
++/* The page's answer to call(): result is UTF-8, or NULL for none. */
++EMSCRIPTEN_KEEPALIVE void jfxwasm_call_done(int id, const char *result) {
++    pthread_mutex_lock(&call_lock);
++    for (Pending *p = pending; p != NULL; p = p->next) {
++        if (p->id == id) {
++            p->result = result ? strdup(result) : NULL;
++            p->done = 1;
++            break;
++        }
++    }
++    pthread_cond_broadcast(&call_cond);
++    pthread_mutex_unlock(&call_lock);
++}
++
++JNIEXPORT jstring JNICALL Java_com_sun_glass_ui_monocle_WasmSystem_call(JNIEnv *env, jclass cls, jstring method, jstring arg) {
++    char *m = jstring_to_utf8(env, method);
++    char *a = jstring_to_utf8(env, arg);
++    Pending p = { 0, 0, NULL, NULL };
++    pthread_mutex_lock(&call_lock);
++    p.id = ++call_seq;
++    p.next = pending;
++    pending = &p;
++    pthread_mutex_unlock(&call_lock);
++    /* the page's jfxwasm._call reads both strings, runs handlers[method](argument) and
++       answers with jfxwasm_call_done(id, result); both strings live until then */
++    MAIN_THREAD_ASYNC_EM_ASM({ Module['jfxwasm']['_call']($0, $1, $2); }, p.id, m, a);
++    pthread_mutex_lock(&call_lock);
++    while (!p.done) pthread_cond_wait(&call_cond, &call_lock);
++    Pending **pp = &pending;
++    while (*pp != &p) pp = &(*pp)->next;
++    *pp = p.next;
++    pthread_mutex_unlock(&call_lock);
++    free(m);
++    free(a);
++    jstring r = utf8_to_jstring(env, p.result);
++    free(p.result);
++    return r;
++}
++
++JNIEXPORT void JNICALL Java_com_sun_glass_ui_monocle_WasmSystem_post(JNIEnv *env, jclass cls, jstring method, jstring arg) {
++    char *m = jstring_to_utf8(env, method);
++    char *a = jstring_to_utf8(env, arg);
++    /* the page's jfxwasm._post frees both strings once it has read them */
++    MAIN_THREAD_ASYNC_EM_ASM({ Module['jfxwasm']['_post']($0, $1); }, m, a);
++}
++
++/* ------------------------------------------------------------------ library */
++
++#ifdef STATIC_BUILD
++JNIEXPORT jint JNICALL JNI_OnLoad_glass_wasm(JavaVM *vm, void *reserved) {
++    return JNI_VERSION_1_8;
++}
++#else
++JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
++    return JNI_VERSION_1_8;
++}
++#endif

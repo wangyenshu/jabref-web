@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JabRef</title>
+<script src="coi-serviceworker.js"></script>
+<link rel="stylesheet" href="page.css">
+</head>
+<body>
+<header id="bar">
+  <span class="name">JabRef</span>
+  <button id="b-open" disabled title="Copy .bib files from your computer and open them">Open from computer…</button>
+  <button id="b-files" disabled title="Download, upload or delete the files stored in this browser">Files</button>
+  <span id="status"></span>
+  <button id="b-about">About</button>
+</header>
+
+<main id="screen"></main>
+
+<div id="loading">
+  <div class="box">
+    <div id="load-text">Loading…</div>
+    <div class="meter"><div id="load-bar"></div></div>
+    <div id="load-note">The first visit downloads about 165 MB. Later visits use the browser cache.</div>
+  </div>
+</div>
+
+<dialog id="fd">
+  <form method="dialog">
+    <h2 id="fd-title"></h2>
+    <div class="path" id="fd-path"></div>
+    <div class="list" id="fd-list" tabindex="0"></div>
+    <div class="row" id="fd-name-row"><label for="fd-name">Name</label><input id="fd-name" autocomplete="off" spellcheck="false"></div>
+    <div class="row" id="fd-filter-row"><label for="fd-filter">Type</label><select id="fd-filter"></select></div>
+    <div class="buttons">
+      <button type="button" id="fd-upload">Upload…</button>
+      <button type="button" id="fd-mkdir">New folder</button>
+      <span class="grow"></span>
+      <button type="button" id="fd-cancel">Cancel</button>
+      <button value="ok" id="fd-ok" class="default">OK</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="files">
+  <form method="dialog">
+    <h2>Files in this browser</h2>
+    <p class="hint">JabRef sees these under <code>/home/web_user/Documents</code>. They stay in this browser until you delete them.</p>
+    <div class="list" id="files-list"></div>
+    <div class="buttons">
+      <button type="button" id="files-upload">Upload…</button>
+      <button type="button" id="files-reset" class="danger">Delete all stored data…</button>
+      <span class="grow"></span>
+      <button value="close" class="default">Close</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="about">
+  <form method="dialog">
+    <h2>About</h2>
+    <p>This is the JabRef desktop application running in the browser. OpenJDK 25 and JavaFX are
+      compiled to WebAssembly; nothing is installed and nothing is sent to a server.</p>
+    <p>Libraries and settings are kept in this browser's storage. Use <b>Files</b> to download a
+      library, or to bring one from your computer. Clearing site data deletes them.</p>
+    <p>Not available here: online search and other features that need network connections from
+      Java, the AI chat, and opening PDFs in external programs. The Java bytecode is interpreted,
+      so JabRef is slower than on the desktop.</p>
+    <p class="hint" id="about-version"></p>
+    <div class="buttons"><span class="grow"></span><button value="close" class="default">Close</button></div>
+  </form>
+</dialog>
+
+<div id="toast" hidden><span id="toast-text"></span><button id="toast-action"></button><button id="toast-close" aria-label="Close">×</button></div>
+<input type="file" id="pick" multiple hidden>
+
+<script src="jfxwasm.js"></script>
+<script src="jabref-web.js"></script>
+<script src="page.js"></script>
+</body>
+</html>

@@ -1,0 +1,29 @@
+From 297dedd83113951875d989935def3e074a4385c7 Mon Sep 17 00:00:00 2001
+From: jabref-web <jabref-web@localhost>
+Date: Wed, 23 Dec 2026 17:42:19 +0000
+Subject: [PATCH 3/5] emscripten: polling WatchService when inotify is
+ unavailable
+
+---
+ .../linux/classes/sun/nio/fs/LinuxFileSystem.java         | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/src/java.base/linux/classes/sun/nio/fs/LinuxFileSystem.java b/src/java.base/linux/classes/sun/nio/fs/LinuxFileSystem.java
+index 44e957f54f..23d631e69e 100644
+--- a/src/java.base/linux/classes/sun/nio/fs/LinuxFileSystem.java
++++ b/src/java.base/linux/classes/sun/nio/fs/LinuxFileSystem.java
+@@ -50,7 +50,13 @@ public WatchService newWatchService()
+         throws IOException
+     {
+         // assume 2.6.13 or newer
+-        return new LinuxWatchService(this);
++        try {
++            return new LinuxWatchService(this);
++        } catch (IOException e) {
++            // WebAssembly (Emscripten) has no inotify: poll instead, as on
++            // platforms without a native watch service.
++            return new PollingWatchService();
++        }
+     }
+ 
+ 
